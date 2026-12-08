@@ -214,6 +214,28 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 
 ---
 
+## Related Projects
+
+Several independent community projects explore newer Android versions on Microsoft's WSA host or alternative desktop Android architectures:
+
+**Newer Android on Microsoft's WSA host**
+- [wesmar/wsa-next](https://github.com/wesmar/wsa-next) — Android 15 built from AOSP with Google Play, Linux 6.18, and an installer; includes Windows 10 and ARM64 builds
+- [Ognisty321/WSA-AOSP](https://github.com/Ognisty321/WSA-AOSP) — Android 17 built from AOSP with Linux 6.18 and host graphics libraries rebuilt from source
+- [likemusic/WSA-Reborn](https://github.com/likemusic/WSA-Reborn) — Android 14–17 and LineageOS builds from source with a custom guest bridge and documented patches (no prebuilt images)
+
+**Android apps on the desktop without Microsoft's WSA host**
+- [thisisthepy/desktop-subsystem-for-android](https://github.com/thisisthepy/desktop-subsystem-for-android) — open-source host and VM for Windows
+- [SrLeCuack/SurfaceDual](https://github.com/SrLeCuack/SurfaceDual) — Android 17 in Hyper-V on Snapdragon X tablets
+- [RoutineMiku/apkstart](https://github.com/RoutineMiku/apkstart) — run APKs as Windows apps on top of the Android Emulator
+- [harkhowalia-1/MacSubsystemForAndroid](https://github.com/harkhowalia-1/MacSubsystemForAndroid) — the same concept for Apple silicon Macs
+
+**Stock WSA (Android 13) builds and tooling**
+- [MustardChef/WSABuilds](https://github.com/MustardChef/WSABuilds) / [LSPosed/MagiskOnWSALocal](https://github.com/LSPosed/MagiskOnWSALocal) — prebuilt WSA packages and local build tooling with Magisk/GApps
+- [wesmar/WSAPatch](https://github.com/wesmar/WSAPatch) (Windows 11 26H1 crash fix) / [cinit/WSAPatch](https://github.com/cinit/WSAPatch) (Windows 10 support)
+- [WSA-Community/WSA-Linux-Kernel](https://github.com/WSA-Community/WSA-Linux-Kernel) / [Will0wn/WSALoader](https://github.com/Will0wn/WSALoader) — WSA kernel sources and `WsaClient` mod loader
+
+---
+
 ## Disclaimer & License
 
 - This repository **only contains original build scripts, patch generators, and technical documentation**. It **does not contain or distribute** any proprietary or third-party binaries (such as Microsoft WSA images/APKs, Google GApps APKs, or signing keys). Users must obtain base images and Android SDK components legally on their own.

@@ -215,6 +215,28 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 
 ---
 
+## 相关项目
+
+目前社区已有多个围绕桌面端 Android 与 WSA 延续维护的独立项目，供按需选择与互相借鉴：
+
+**基于微软 WSA 宿主的新版 Android 移植**
+- [wesmar/wsa-next](https://github.com/wesmar/wsa-next) — 基于 AOSP 源码构建的 Android 15、Linux 6.18、Google Play 与独立安装器，支持 Windows 10 及 ARM64
+- [Ognisty321/WSA-AOSP](https://github.com/Ognisty321/WSA-AOSP) — 基于 AOSP 源码构建的 Android 17、Linux 6.18，并从源码重编宿主图形库
+- [likemusic/WSA-Reborn](https://github.com/likemusic/WSA-Reborn) — 基于 AOSP / LineageOS 源码构建 Android 14–17 及自研 Guest 桥接层（含详尽补丁文档，不分发预编译镜像）
+
+**不依赖微软 WSA 宿主的桌面 Android 方案**
+- [thisisthepy/desktop-subsystem-for-android](https://github.com/thisisthepy/desktop-subsystem-for-android) — 面向 Windows 的开源宿主与虚拟机方案
+- [SrLeCuack/SurfaceDual](https://github.com/SrLeCuack/SurfaceDual) — 在 Snapdragon X 平板的 Hyper-V 上运行 Android 17
+- [RoutineMiku/apkstart](https://github.com/RoutineMiku/apkstart) — 基于 Android Emulator 将 APK 以 Windows 应用形式运行
+- [harkhowalia-1/MacSubsystemForAndroid](https://github.com/harkhowalia-1/MacSubsystemForAndroid) — Apple Silicon Mac 平台的同类桌面 Android 方案
+
+**原版 WSA（Android 13）构建与生态工具**
+- [MustardChef/WSABuilds](https://github.com/MustardChef/WSABuilds) / [LSPosed/MagiskOnWSALocal](https://github.com/LSPosed/MagiskOnWSALocal) — 集成 Magisk / GApps 的预编译底包与本地构建脚本
+- [wesmar/WSAPatch](https://github.com/wesmar/WSAPatch)（Windows 11 26H1 崩溃修复） / [cinit/WSAPatch](https://github.com/cinit/WSAPatch)（Windows 10 兼容）
+- [WSA-Community/WSA-Linux-Kernel](https://github.com/WSA-Community/WSA-Linux-Kernel) / [Will0wn/WSALoader](https://github.com/Will0wn/WSALoader) — WSA 内核源码与 `WsaClient` 模组加载器
+
+---
+
 ## 免责声明与开源协议
 
 - 本仓库**仅包含原创构建脚本、补丁生成代码与技术文档**，**不包含也不分发**任何专有或第三方闭源二进制文件（如 Microsoft WSA 镜像/APK、Google GApps/Play 服务 APK、签名私钥等）。使用者需自行合法获取基础镜像与 Android SDK 资源。
