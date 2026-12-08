@@ -6,7 +6,7 @@
 
 > 将 **Android 16（AOSP 16 / API 36）** 完整移植至 **Windows Subsystem for Android（WSA 2407）** 的工程化补丁集、镜像打包流水线与技术文档。
 >
-> 无需从零重编完整 AOSP 源码，通过精准的 ELF/DEX 二进制补丁、模块嫁接、原创 `libhoudini_a16_shim.so` 翻译桥接层与 `debugfs` + VHDX 打包流水线，在 Windows 11 原生独立窗口中稳定运行 AOSP 16、原厂联网、官方 x86_64 Google Play（GApps 16）以及高性能 Intel Houdini 14.0.0（全 ABI `arm64-v8a` + `armeabi-v7a`），并修复 Unity 游戏 / `SurfaceView` 在独立窗口中的渲染缺失。
+> 无需从零重编完整 AOSP 源码，通过精准的 ELF/DEX 二进制补丁、模块嫁接、原创 `libhoudini_a16_shim.so` 翻译桥接层与 `debugfs` + VHDX 打包流水线，在 Windows 11 原生独立窗口中稳定运行 AOSP 16、原厂联网（`eth0` 映射 `TRANSPORT_WIFI`）、官方 x86_64 Google Play（GApps 16）以及高性能 Intel Houdini 14.0.0（全 ABI `arm64-v8a` + `armeabi-v7a`，使用 WSABuilds LTS #8+ 未过期版本），并修复 Unity 游戏 / `SurfaceView` 渲染、Play 商店 120s 校验超时与 Windows 共享文件夹自动挂载。
 
 ---
 
@@ -15,6 +15,7 @@
 | 模块 | 实现内容 | 解决的核心难题 |
 | :--- | :--- | :--- |
 | **原生多窗口合成（HWC 2.4 + SF）** | [`patch_hwc_taskid.py`](tools/patches/patch_hwc_taskid.py) + [`patch_services_taskid.py`](tools/patches/patch_services_taskid.py) | 打通 AOSP 16 `SurfaceFlinger` → `hwcomposer.windows.so` 的 `org.chromium.arc.V1_0.TaskId`（`METADATA_TASK_ID = 3`）像素层透传，实现 Windows 11 主桌面原生独立自由窗口渲染与双向焦点同步。 |
+| **r45：Wi-Fi 传输伪装、安装包校验与共享目录修复** | `WsaEth0WifiOverlay` + `UserApp.r45.apk` + `init.windows_x86_64.rc` | ① 注入静态 RRO Overlay（`com.android.connectivity.resources:array/config_ethernet_interfaces = ["eth0;*;;1"]`），让 `eth0` 开机直接上报为 `TRANSPORT_WIFI`，彻底修复 Apple Music 等仅识别 Wi-Fi 的应用误判离线；② 修复 `UserApp` `PackageVerificationReceiver` 在遇到无 root-hash 安装包时的 `NullPointerException`（解决 Play 商店/侧载安装 120 秒校验超时，同时保留有 hash 包的宿主校验）；③ 在 `sys.boot_completed=1` 自动触发 `external_storage.emulated_0.mounted=true`，恢复 `/sdcard/Windows` 共享目录挂载。 |
 | **r44：子图层元数据递归继承（SurfaceView / Unity 独立窗口修复）** | [`patch_sf_metadata_inherit.py`](tools/patches/patch_sf_metadata_inherit.py) | AOSP 16 `LayerSnapshotBuilder::updateMetadata` 只在本图层 `requested.metadata` 中查找 GenericMetadata，父容器 `Task` 上的 `METADATA_TASK_ID` **不会递归继承**到子图层；`SurfaceView`（BLAST）层因此 `mTaskId` 恒为 `0`，被 `hwcomposer.windows.so` 的 `Layer::validate()` 丢弃，表现为 Unity 游戏与视频类 `SurfaceView` 在 Windows 11 独立窗口中黑屏 / 不显示。r44 在 `.text` 尾部 code cave 注入"先继承、再合并"的寄存器全保留 helper，并把 3 条快照路径的 GenericMetadata 查表基址从 `requested.metadata` 改指 `snapshot.layerMetadata`，使子图层完整获得父容器 TaskId。 |
 | **WSA Shell 与通知桥接** | [`build_systemui_wsa.py`](tools/patches/build_systemui_wsa.py) | 将 `WsaTaskManager`、`Shell` 与 `Notification` RCM 通道嫁接至原生 A16 `SystemUI.apk`（`com/google/protobuf/` 原地重命名隔离为 `com/google/protobuw/`），全量 **5 个 Binder 服务** 与 **25 条 RCM 通道** 在线。 |
 | **消除 A16 双标题栏** | [`patch_systemui_nocaption.py`](tools/patches/patch_systemui_nocaption.py) | 禁用 A16 `CaptionWindowDecorViewModel.shouldShowWindowDecor$1`，保留原生 Windows 11 标题栏，彻底消除自由窗口多余的 Android 内层标题栏。 |
@@ -67,7 +68,7 @@ WSA-AOSP16/
 
 ## 环境要求
 
-- **Windows 11（x64）**，已安装 WSA `2407.40000.4.0`（x64）
+- **Windows 11（x64）**，已安装 WSA `2407.40000.4.0`（x64）——**注意：请使用 WSABuilds LTS #8（2026-09-04）及之后版本的底包 `vendor.vhdx`（已替换新版 `libhoudini`），切勿使用微软原版 2407 自带的已过期 `libhoudini`**
 - **WSL2（Ubuntu / Debian）**，安装 `e2fsprogs`（`debugfs`、`tune2fs`、`e2fsck`）、`python3`、`libfuse3`（可选，用于 `vhdx_fuse_ro.py`）
 - **JDK 17+** 与 **Android SDK**（`build-tools 36.x`、`platforms/android-36/android.jar`）
 - **官方 Android 16 x86_64 系统镜像**：通过 Android Studio SDK Manager 下载 `system-images/android-36/google_apis_playstore/x86_64/system.img`
@@ -195,6 +196,7 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 - **冷启动速度**：约 `18s – 26s` 到达 `sys.boot_completed=1`，零 `HeartbeatTimeout`、零 `FATAL EXCEPTION` / `Fatal signal`
 - **WSA 集成完整度**：5/5 WSA Binder 服务在线、25/25 RCM 通道建链（含 `Composition`、`Shell`、`Notification`、`TSF` 中文输入法、`Clipboard`、`Audio` 等）
 - **窗口与输入体验**：Windows 11 主桌面原生独立自由窗口，单标题栏，支持 Windows 宿主中文输入法（TSF）与开始菜单一键直达原生桌面
+- **r45 网络传输、安装校验与共享目录**：`eth0` 通过静态 RRO 自动上报 `TRANSPORT_WIFI`，Apple Music 等 Wi-Fi 检测类应用联网正常；Play 商店与本地 APK 安装不再触发 `PackageVerificationReceiver` 120s 超时；`/sdcard/Windows` 共享文件夹随开机自动挂载
 - **r44 子图层渲染**：`SurfaceView`（BLAST）与 Unity 游戏在独立窗口中正常出画。`surfaceflinger` 的 `LayerSnapshotBuilder` 已把父容器 `METADATA_TASK_ID` 递归下发给所有子图层，`mTaskId = 0` 被 HWC 丢弃的情况归零
 - **原生网络与网页**：`eth0` 开机自动下发 IPv4/网关/DNS，`ConnectivityService` 1 秒内 `VALIDATED`，`WebView` 网页浏览与 Google Play 联网正常
 - **应用生态与兼容**：官方 A16 x86_64 Google Play 服务就绪；Intel Houdini 14.0.0 经 `libhoudini_a16_shim.so` 桥接后完整支持 `arm64-v8a` 与 `armeabi-v7a`，大型 Unity ARM64 游戏（含腾讯 `libtersafe2.so`/`libtprt.so` 与数美 `libsmsdk.so` 反作弊组件）稳定运行，`0 SIGABRT` / `0 SIGSEGV`；`Android/data` 与 `Android/obb` 权限正常（`FuseDaemon: Rejected = 0`）
@@ -204,7 +206,10 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 ## 已知限制与注意事项
 
 1. **正确启动方式**：请始终通过 Windows 开始菜单快捷方式或 MSIX `AppExecutionAlias`（`WsaClient.exe /launch wsa://<package>`）启动；勿直接双击安装目录内 `WsaClient\WsaClient.exe`（缺少 MSIX 依赖上下文）。
-2. **ARM 翻译层选择**：默认推荐 **`libhoudini_a16_shim.so` + 原厂 Intel Houdini 14.0.0**（同时支持 `arm64-v8a` 与 `armeabi-v7a`，性能与反作弊兼容性最佳）；`pack_ndk_translation.sh`（Berberis）仅保留作为可选纯 64 位替代方案。
+2. **ARM 翻译层选择与 `libhoudini` 到期提醒（重要）**：
+   - 默认推荐 **`libhoudini_a16_shim.so` + Intel Houdini 14.0.0**（同时支持 `arm64-v8a` 与 `armeabi-v7a`，性能与反作弊兼容性最佳）；`pack_ndk_translation.sh`（Berberis）仅保留作为可选纯 64 位替代方案。
+   - **⚠️ 到期时间炸弹提醒**：**微软原版 WSA `2407.40000.4.0` 原带的那一版 `libhoudini` 已于 `2026-09-01` 过期**（内置 `ibt_get_expire_date` 校验），直接使用微软原版 `vendor.vhdx` 会导致 ARM 应用闪退或卡死在启动页。
+   - 复现构建时请务必使用 **WSABuilds LTS #8（2026-09-04）或更新版本** 的 `vendor.vhdx`，或直接使用本仓库 Release 提供的 `vendor.vhdx`——实测其内置的 `libhoudini.so`（64 位 `14.0.0_z.GoogleGame_com1.3` / 32 位 `14.0.0_y.GoogleGame_com1.3`）经 `ibt_get_expire_date()` 读取确认有效期至 **`2028-07-01`**。
 3. **补丁字节偏移绑定**：`tools/patches/` 中的绝对偏移均带有严格的字节前置断言（`assert`），针对 WSA `2407.40000.4.0`（x64）与 AOSP 16 `BP2A.250605.031.A2` 校验；若用于其他版本，需重新核对对应符号偏移。
 4. **中文输入法提示**：请在 Android 系统设置中启用 WSA 宿主键盘/输入法通道（`TSF` RCM 通道），即可直接复用 Windows 11 原生中文输入法。
 

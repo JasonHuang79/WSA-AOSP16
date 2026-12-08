@@ -6,7 +6,7 @@
 
 > Engineering patchset, image packing pipeline, and technical documentation for porting **Android 16 (AOSP 16 / API 36)** onto **Windows Subsystem for Android (WSA 2407)**.
 >
-> Without rebuilding AOSP from scratch, this toolkit uses verified byte-level ELF/DEX patches, targeted module grafting, an original `libhoudini_a16_shim.so` NativeBridge v8 compatibility layer, and a `debugfs` + VHDX packing pipeline to run AOSP 16 with native Windows 11 independent app windows, native WSA networking, official x86_64 Google Play Services (GApps 16), and high-performance Intel Houdini 14.0.0 (`arm64-v8a` + `armeabi-v7a`) — and to fix SurfaceView / Unity rendering in independent windows.
+> Without rebuilding AOSP from scratch, this toolkit uses verified byte-level ELF/DEX patches, targeted module grafting, an original `libhoudini_a16_shim.so` NativeBridge v8 compatibility layer, and a `debugfs` + VHDX packing pipeline to run AOSP 16 with native Windows 11 independent app windows, native WSA networking (`eth0` as `TRANSPORT_WIFI`), official x86_64 Google Play Services (GApps 16), and high-performance Intel Houdini 14.0.0 (`arm64-v8a` + `armeabi-v7a`, using the non-expired WSABuilds LTS #8+ binary) — plus fixes for SurfaceView / Unity rendering, Play Store 120 s verification timeout, and automatic Windows shared folder mounting.
 
 ---
 
@@ -15,6 +15,7 @@
 | Area | Tools | Problem Solved |
 | :--- | :--- | :--- |
 | **Native Multi-Window Composition (HWC 2.4 + SF)** | [`patch_hwc_taskid.py`](tools/patches/patch_hwc_taskid.py) + [`patch_services_taskid.py`](tools/patches/patch_services_taskid.py) | Bridges AOSP 16 `SurfaceFlinger` → `hwcomposer.windows.so` via HWC 2.4 GenericMetadata `"org.chromium.arc.V1_0.TaskId"` (`METADATA_TASK_ID = 3`), restoring native Windows 11 independent freeform windows and bidirectional focus sync. |
+| **r45: `TRANSPORT_WIFI` Overlay, Package Verification & Shared Folder Fix** | `WsaEth0WifiOverlay` + `UserApp.r45.apk` + `init.windows_x86_64.rc` | (1) Adds a static RRO (`com.android.connectivity.resources:array/config_ethernet_interfaces = ["eth0;*;;1"]`) so `eth0` reports `TRANSPORT_WIFI` at boot, fixing "offline" false positives in Apple Music and Wi-Fi-only apps; (2) guards `UserApp` `PackageVerificationReceiver` against null root hashes (eliminating the 120 s Play Store / sideload install timeout while preserving host verification for non-null hashes); (3) triggers `external_storage.emulated_0.mounted=true` on `sys.boot_completed=1` to auto-mount `/sdcard/Windows`. |
 | **r44: Recursive Child-Layer Metadata Inheritance (SurfaceView / Unity windows)** | [`patch_sf_metadata_inherit.py`](tools/patches/patch_sf_metadata_inherit.py) | AOSP 16 `LayerSnapshotBuilder::updateMetadata` only looks keys up in the layer's own `requested.metadata` map, so a parent `Task`'s `METADATA_TASK_ID` is **never inherited** by child layers. `SurfaceView` (BLAST) layers therefore keep `mTaskId = 0` and get dropped by `hwcomposer.windows.so`'s `Layer::validate()` — Unity games and video `SurfaceView`s render blank in Windows 11 independent windows. r44 injects a register-preserving "inherit-then-merge" helper into a `.text` code cave and repoints all 3 snapshot paths' GenericMetadata lookup from `requested.metadata` to `snapshot.layerMetadata`. |
 | **WSA Shell & Notification Bridge** | [`build_systemui_wsa.py`](tools/patches/build_systemui_wsa.py) | Grafts `WsaTaskManager`, `Shell`, and `Notification` RCM channels onto stock A16 `SystemUI.apk` (isolating bundled `com/google/protobuf/` in-place to `com/google/protobuw/`), bringing **5/5 Binder services** and **25/25 RCM channels** online. |
 | **Duplicate Caption Bar Removal** | [`patch_systemui_nocaption.py`](tools/patches/patch_systemui_nocaption.py) | Patches `CaptionWindowDecorViewModel.shouldShowWindowDecor$1` to return `false`, eliminating the redundant AOSP 16 inner freeform caption bar beneath the native Windows 11 title bar. |
@@ -67,7 +68,7 @@ WSA-AOSP16/
 
 ## Prerequisites
 
-- **Windows 11 (x64)** with WSA `2407.40000.4.0` (x64) installed
+- **Windows 11 (x64)** with WSA `2407.40000.4.0` (x64) installed — **Important: use a `vendor.vhdx` from WSABuilds LTS #8 (2026-09-04) or later (updated `libhoudini`), not the expired stock 2407 binary**
 - **WSL2 (Ubuntu / Debian)** with `e2fsprogs` (`debugfs`, `tune2fs`, `e2fsck`), `python3`, and optionally `libfuse3` (for `vhdx_fuse_ro.py`)
 - **JDK 17+** and **Android SDK** (`build-tools 36.x`, `platforms/android-36/android.jar`)
 - **Official Android 16 x86_64 system image** from Android SDK Manager (`system-images/android-36/google_apis_playstore/x86_64/system.img`)
@@ -195,6 +196,7 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 - **Cold boot**: ~`18s – 26s` to `sys.boot_completed=1`, zero `HeartbeatTimeout`, zero `FATAL EXCEPTION` / `Fatal signal`
 - **WSA host integration**: 5/5 Binder services online, 25/25 RCM channels connected (`Composition`, `Shell`, `Notification`, `TSF` IME, `Clipboard`, `Audio`, etc.)
 - **Windowing & IME**: Native Windows 11 independent freeform windows with single title bar, native host IME (TSF), and one-click Start Menu desktop launcher
+- **r45 networking, installer & shared folder**: `eth0` reports `TRANSPORT_WIFI` via static RRO (fixing Apple Music and Wi-Fi-check apps); Play Store / APK installs no longer hit the 120 s `PackageVerificationReceiver` NPE timeout; `/sdcard/Windows` mounts automatically on boot
 - **r44 child-layer rendering**: `SurfaceView` (BLAST) layers and Unity games now render inside independent windows. `LayerSnapshotBuilder` recursively propagates the parent container's `METADATA_TASK_ID` to every child layer, so no layer is dropped with `mTaskId = 0`
 - **Networking & WebView**: `eth0` receives IPv4/GW/DNS automatically on boot, reaching `VALIDATED` in <1s; WebView browsing and Google Play connectivity work out of the box
 - **App ecosystem**: Official API 36 x86_64 Google Play Services ready; Intel Houdini 14.0.0 bridged via `libhoudini_a16_shim.so` runs both `arm64-v8a` and `armeabi-v7a` apps stably — including demanding Unity ARM64 titles with anti-cheat SDKs (`libtersafe2.so`, `libtprt.so`, `libsmsdk.so`) at `0 SIGABRT` / `0 SIGSEGV`; full `/Android/data` & `/Android/obb` access (`FuseDaemon: Rejected = 0`)
@@ -204,7 +206,10 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 ## Known Limitations & Notes
 
 1. **Launch Entry Point**: Always launch WSA via Start Menu shortcuts or the MSIX `AppExecutionAlias` (`WsaClient.exe /launch wsa://<package>`), never by double-clicking `WsaClient\WsaClient.exe` directly inside the installation directory.
-2. **ARM Translation Choice**: **`libhoudini_a16_shim.so` + stock Intel Houdini 14.0.0** is recommended (supports both `arm64-v8a` and `armeabi-v7a` with superior game/anti-cheat compatibility); `pack_ndk_translation.sh` (Berberis, 64-bit `arm64-v8a` only) remains available as an optional alternative.
+2. **ARM Translation Choice & `libhoudini` Expiration Warning (Important)**:
+   - **`libhoudini_a16_shim.so` + Intel Houdini 14.0.0** is recommended (supports both `arm64-v8a` and `armeabi-v7a` with superior game/anti-cheat compatibility); `pack_ndk_translation.sh` (Berberis, 64-bit `arm64-v8a` only) remains available as an optional alternative.
+   - **⚠️ Expiration Time-Bomb Warning**: The **original `libhoudini` shipped in stock Microsoft WSA `2407.40000.4.0` expired on `2026-09-01`** (enforced via its internal `ibt_get_expire_date` check), causing ARM apps to crash or hang on splash screens after that date.
+   - When reproducing from scratch, always start from a **`vendor.vhdx` from WSABuilds LTS #8 (2026-09-04) or newer**, or use the `vendor.vhdx` provided in this repository's Releases — its bundled `libhoudini.so` (`14.0.0_z.GoogleGame_com1.3` 64-bit / `14.0.0_y.GoogleGame_com1.3` 32-bit) has been verified directly via `ibt_get_expire_date()` to remain valid until **`2028-07-01`**.
 3. **Target Build Offsets**: Byte offsets in `tools/patches/` include strict pre-patch assertions verified against WSA `2407.40000.4.0` (x64) and AOSP 16 `BP2A.250605.031.A2`. Other builds require updating offsets accordingly.
 
 ---
