@@ -1,0 +1,59 @@
+on early-init && property:ro.boot.fstab_suffix=2.windows && property:ro.boot.bitlocker_protected=1
+    # Set that encryption is managed by an external host system if the fstab doesn't enable 
+    # Android's File Based Encryption and Bitlocker protection is enabled. This must be done
+    # before mounting the fstab since mount_all tries to set crypto state to unsupported if
+    # the fstab doesn't enable File Based Encryption (first writer wins).
+    setprop ro.crypto.state encrypted
+    setprop ro.crypto.type managed
+
+on late-fs
+    # /data initialization is handled in post-fs-data but parsing order of init.rc files doesn't
+    # allow for copying apexes prior to apexd data directories being created, i.e. /data/apex/active.
+    # To enable this for provision_apex, set up the data partition in the same way as the root init.rc
+    # enough so that the apex directories can be created
+
+    # We chown/chmod /data again so because mount is run as root + defaults
+    chown system system /data
+    chmod 0771 /data
+
+    # We restorecon /data in case the userdata partition has been reset.
+    restorecon /data
+
+    # Ensure /data/apex/active exists
+    mkdir /data/apex 0755 root system encryption=None
+    mkdir /data/apex/active 0755 root system
+
+# Mount the virtio-fs devices for Windows user folders to /data/media/0 where apps with
+# the appropriate permissions can access them through FUSE emulated external storage
+# (/storage/emulated/0 aka /sdcard).
+on property:external_storage.emulated_0.mounted=true
+
+    # User profile
+    mkdir /data/media/0/Windows 2770 media_rw media_rw encryption=None
+    wait /data/media/0/Documents
+    exec -- /system_ext/bin/mount_shared_folder windows_user /data/media/0/Windows /data/media/0/Documents
+
+    setprop external_storage.emulated_0.on_mounted_done true
+
+# WSA-AOSP16 r46: Native dynamic memory service (ZRAM + Hyper-V hv_balloon page_reporting reclaim)
+service wsa_dynmem /system/bin/sh /system_ext/bin/wsa_dynmem.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+
+# AOSP 16 stock vold does not set external_storage.emulated_0.mounted;
+# trigger the shared Windows user folder mount and dynamic memory daemon on boot completion.
+on property:sys.boot_completed=1
+    setprop external_storage.emulated_0.mounted true
+    start wsa_dynmem
+
+# Reset properties on userspace reboot
+on userspace-reboot-requested
+    setprop sys.wsa.boot_completed ""
+    setprop external_storage.emulated_0.mounted ""
+    setprop external_storage.emulated_0.on_mounted_done ""
+    setprop external_storage.virtiofs.enabled ""
+    setprop external_storage.windows_user.mounted ""
+    stop wsa_dynmem

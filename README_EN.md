@@ -4,9 +4,9 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> Engineering patchset, image packing pipeline, and technical documentation for porting **Android 16 (AOSP 16 / API 36)** onto **Windows Subsystem for Android (WSA 2407)**.
+> Engineering patchset, image packing pipeline, source-level AOSP 16 (`android-security-16.0.0_r11` / `2026-12-05`) build workflow, and technical documentation for porting **Android 16 (AOSP 16 / API 36)** onto **Windows Subsystem for Android (WSA 2407)**.
 >
-> Without rebuilding AOSP from scratch, this toolkit uses verified byte-level ELF/DEX patches, targeted module grafting, an original `libhoudini_a16_shim.so` NativeBridge v8 compatibility layer, and a `debugfs` + VHDX packing pipeline to run AOSP 16 with native Windows 11 independent app windows, native WSA networking (`eth0` as `TRANSPORT_WIFI`), official x86_64 Google Play Services (GApps 16), and high-performance Intel Houdini 14.0.0 (`arm64-v8a` + `armeabi-v7a`, using the non-expired WSABuilds LTS #8+ binary) — plus fixes for SurfaceView / Unity rendering, Play Store 120 s verification timeout, and automatic Windows shared folder mounting.
+> Runs AOSP 16 with native Windows 11 independent app windows, native WSA networking (`eth0` as `TRANSPORT_WIFI`), official x86_64 Google Play Services (GApps 16), high-performance Intel Houdini 14.0.0 (`arm64-v8a` + `armeabi-v7a`, using the non-expired WSABuilds LTS #8+ binary), and **r46 event-driven dynamic memory reclamation (3 GiB ZRAM + Hyper-V `page_reporting`)** — plus fixes for SurfaceView / Unity rendering, Play Store 120 s verification timeout, and automatic Windows shared folder mounting.
 
 ---
 
@@ -14,6 +14,7 @@
 
 | Area | Tools | Problem Solved |
 | :--- | :--- | :--- |
+| **r46: Pure AOSP 16 `2026-12-05` Security Baseline & Event-Driven Dynamic Memory** | `android-security-16.0.0_r11` + [`wsa_dynmem.sh`](tools/dynmem/wsa_dynmem.sh) + [`init.windows_x86_64.rc.r46`](tools/dynmem/init.windows_x86_64.rc.r46) | (1) Rebased onto clean AOSP 16 `android-security-16.0.0_r11` (`BP2A.250805.056`, security patch **`2026-12-05`**) with source-level `SurfaceFlinger` `METADATA_TASK_ID` inheritance, single title bar, `eth0` connectivity, and Permissive SELinux compatibility; (2) adds event-driven dynamic memory daemon [`wsa_dynmem.sh`](tools/dynmem/wsa_dynmem.sh) with 3 GiB `lzo-rle` ZRAM + Hyper-V `page_reporting` and **zero periodic polling**: blocks on `logcat -b events` and reclaims 5 s after an app window closes (`deep` when idle, `cache_only` without `compact_memory` if another app is still active; toggleable via `setprop persist.sys.wsa.dynmem 0`), returning ~1.5 GB of host `vmmemWSA` private memory (`5,119 MB → 3,625 MB`); (3) preserves global high refresh rate while optionally locking Arknights (CN/JP) to 60 FPS via AOSP 16 `GameManager`. |
 | **Native Multi-Window Composition (HWC 2.4 + SF)** | [`patch_hwc_taskid.py`](tools/patches/patch_hwc_taskid.py) + [`patch_services_taskid.py`](tools/patches/patch_services_taskid.py) | Bridges AOSP 16 `SurfaceFlinger` → `hwcomposer.windows.so` via HWC 2.4 GenericMetadata `"org.chromium.arc.V1_0.TaskId"` (`METADATA_TASK_ID = 3`), restoring native Windows 11 independent freeform windows and bidirectional focus sync. |
 | **r45: `TRANSPORT_WIFI` Overlay, Package Verification & Shared Folder Fix** | `WsaEth0WifiOverlay` + `UserApp.r45.apk` + `init.windows_x86_64.rc` | (1) Adds a static RRO (`com.android.connectivity.resources:array/config_ethernet_interfaces = ["eth0;*;;1"]`) so `eth0` reports `TRANSPORT_WIFI` at boot, fixing "offline" false positives in Apple Music and Wi-Fi-only apps; (2) guards `UserApp` `PackageVerificationReceiver` against null root hashes (eliminating the 120 s Play Store / sideload install timeout while preserving host verification for non-null hashes); (3) triggers `external_storage.emulated_0.mounted=true` on `sys.boot_completed=1` to auto-mount `/sdcard/Windows`. |
 | **r44: Recursive Child-Layer Metadata Inheritance (SurfaceView / Unity windows)** | [`patch_sf_metadata_inherit.py`](tools/patches/patch_sf_metadata_inherit.py) | AOSP 16 `LayerSnapshotBuilder::updateMetadata` only looks keys up in the layer's own `requested.metadata` map, so a parent `Task`'s `METADATA_TASK_ID` is **never inherited** by child layers. `SurfaceView` (BLAST) layers therefore keep `mTaskId = 0` and get dropped by `hwcomposer.windows.so`'s `Layer::validate()` — Unity games and video `SurfaceView`s render blank in Windows 11 independent windows. r44 injects a register-preserving "inherit-then-merge" helper into a `.text` code cave and repoints all 3 snapshot paths' GenericMetadata lookup from `requested.metadata` to `snapshot.layerMetadata`. |
@@ -58,6 +59,9 @@ WSA-AOSP16/
     │   ├── pack_gapps16.sh                  # Inject official Android 16 x86_64 GApps into system.vhdx
     │   ├── pack_houdini_shim.sh             # Inject libhoudini_a16_shim.so (keeps Intel Houdini 14.0.0)
     │   └── pack_ndk_translation.sh          # Optional: inject Berberis / libndk_translation (64-bit only)
+    ├── dynmem/
+    │   ├── wsa_dynmem.sh                    # r46: event-driven dynamic memory daemon (3 GiB ZRAM + close-triggered reclaim)
+    │   └── init.windows_x86_64.rc.r46       # r46: init service declaration & /sdcard/Windows auto-mount
     └── deploy/
         ├── deploy_wsa_images.ps1            # Deploy system.vhdx / vendor.vhdx with backup & MD5 check
         ├── post_boot_fixes.ps1              # Apply fuse-bpf override & disable SecondaryDisplayLauncher
@@ -193,7 +197,8 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 
 ## Verification Summary
 
-- **Cold boot**: ~`18s – 26s` to `sys.boot_completed=1`, zero `HeartbeatTimeout`, zero `FATAL EXCEPTION` / `Fatal signal`
+- **Cold boot**: ~`18s – 26s` to `sys.boot_completed=1` (`21.3s` verified on r46), zero `HeartbeatTimeout`, zero `FATAL EXCEPTION` / `Fatal signal`
+- **r46 security patch & event-driven dynamic memory**: Upgraded to AOSP 16 **`2026-12-05`** (`android-security-16.0.0_r11` / `BP2A.250805.056`); 3 GiB `lzo-rle` `zram0` and zero-polling close-triggered reclamation verified to drop host `vmmemWSA` PrivateMem from `5,119 MB` to `3,625 MB` (WorkingSet `3,039 MB`) 5 s after closing an app window; inspect live state via `/data/local/tmp/wsa_dynmem.state` or disable on the fly with `setprop persist.sys.wsa.dynmem 0`
 - **WSA host integration**: 5/5 Binder services online, 25/25 RCM channels connected (`Composition`, `Shell`, `Notification`, `TSF` IME, `Clipboard`, `Audio`, etc.)
 - **Windowing & IME**: Native Windows 11 independent freeform windows with single title bar, native host IME (TSF), and one-click Start Menu desktop launcher
 - **r45 networking, installer & shared folder**: `eth0` reports `TRANSPORT_WIFI` via static RRO (fixing Apple Music and Wi-Fi-check apps); Play Store / APK installs no longer hit the 120 s `PackageVerificationReceiver` NPE timeout; `/sdcard/Windows` mounts automatically on boot

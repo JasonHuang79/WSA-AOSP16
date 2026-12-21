@@ -1,6 +1,6 @@
 # WSA-AOSP16 技术架构与补丁原理（Architecture & Patch Notes）
 
-> 目标基线：WSA `2407.40000.4.0`（x64 / Android 13 宿主机框架与内核）+ AOSP 16（`BP2A.250605.031.A2`，SDK 36，x86_64）
+> 目标基线：WSA `2407.40000.4.0`（x64 / Android 13 宿主机框架与内核）+ AOSP 16（r42–r45：`BP2A.250605.031.A2`；**r46：`android-security-16.0.0_r11` / `BP2A.250805.056` / `2026-12-05`**，SDK 36，x86_64）
 
 ---
 
@@ -98,3 +98,18 @@ WSA 在 Windows 11 上为每个 Android 应用渲染原生独立桌面窗口，�
   - SystemUI（2）：`Shell`、`Notification`
   - SystemApp（8）：`Telemetry`、`Settings`、`Geolocation`、`Amazon`、`Apps`、`Lifetime`、`Geocode`、`PermissionUsage`
   - UserApp（9）：`UserInput`、`Clipboard`、`SystemMediaControlsChannel`、`TextToSpeech`、`TSF`、`FileSystem`、`Wns`、`UIABridge`、`Intents`
+
+---
+
+## 7. r46：纯 AOSP 16 `2026-12-05` 安全补丁基线与事件驱动动态内存回收
+
+1. **纯源码升级至 `android-security-16.0.0_r11`（`BP2A.250805.056` / `2026-12-05`）**
+   - 将 r44 的 `SurfaceFlinger` 子图层 `METADATA_TASK_ID` 递归继承、单标题栏（`CaptionWindowDecorViewModel`）、`WindowStateAnimator` TaskId 透传、`eth0` 联网与共享目录挂载全部从二进制补丁转为 AOSP 16 源码级实现。
+   - **API 33 Vendor HAL 兼容契约（Permissive SELinux）**：WSA 宿主机沿用 API 33 `vendor.vhdx`，其中 `vendor.audio-hal` 与 `camera-service` 依赖 `LD_PRELOAD` 垫片；若新编 `init` 处于 Enforcing 模式，内核会置位 `AT_SECURE=1` 剥离 `LD_PRELOAD`，导致 `audioserver` 死循环并拖死 `AudioService`。在 `system/core/init/selinux.cpp` 中对 `androidboot.hardware=windows_x86_64` 返回 Permissive，同时在嫁接 `system_ext` 时同步保留包含 `rcmsvc` / `gskserver` / `sysprep` 域的 `system_ext_sepolicy.cil` 与 `mapping/33.0.cil`，彻底打通全部 5 个 Binder 服务与 25 条 RCM 通道。
+2. **事件驱动动态内存回收（`tools/dynmem/wsa_dynmem.sh` + `init.windows_x86_64.rc.r46`）**
+   - **痛点**：Hyper-V 下的 `vmmemWSA` 默认在应用退出后长时间滞留页缓存与碎片页，不会主动归还宿主机物理内存；而定时轮询跑 `compact_memory` 又会在游戏高帧率运行期间引发内存规整抖动甚至 GPU 压力叠加。
+   - **机制**：
+     - 开机 +5s：初始化 3 GiB `zram0`（`lzo-rle`），配置温和 VM 参数（`swappiness=60`、`vfs_cache_pressure=130`、`watermark_scale_factor=125`、`page_reporting_order=5`）；保留系统全局高刷（`game_default_frame_rate_override=0`），并按包存在性可选为明日方舟（`com.hypergryph.arknights` / `com.YoStarJP.Arknights`）配置 `GameManager` 60 FPS；
+     - 开机 +25s：执行一次性启动缓存瘦身，返还开机预读峰值；
+     - 运行期：**0 定时轮询**，阻塞监听 `logcat -b events` 的 `wm_task_removed` / `wm_destroy_activity` 事件；每次有应用窗口关闭，等待 5s 释放进程与 EGL 资源后扫描全显示器活跃 Activity：若已无其他前台用户应用则执行 `deep` 回收（`drop_caches=3` + `compact_memory` + `zram0/compact` 触发 `hv_balloon` `page_reporting` 归还宿主机内存）；若仍有其他游戏/应用在运行，则只做轻量 `cache_only`（`drop_caches=1`，**绝不执行 `compact_memory`**）。
+   - **可观测与热控制**：实时状态写入 `/data/local/tmp/wsa_dynmem.state`；随时可通过 `adb shell setprop persist.sys.wsa.dynmem 0` 停用回收。实机验证关闭应用 5s 后触发 `reclaim(deep)`，宿主机 `vmmemWSA` 私有内存由 `5,118.9 MB` 降至 `3,624.8 MB`（WorkingSet `3,038.9 MB`）。

@@ -6,7 +6,9 @@
 
 > 将 **Android 16（AOSP 16 / API 36）** 完整移植至 **Windows Subsystem for Android（WSA 2407）** 的工程化补丁集、镜像打包流水线与技术文档。
 >
-> 无需从零重编完整 AOSP 源码，通过精准的 ELF/DEX 二进制补丁、模块嫁接、原创 `libhoudini_a16_shim.so` 翻译桥接层与 `debugfs` + VHDX 打包流水线，在 Windows 11 原生独立窗口中稳定运行 AOSP 16、原厂联网（`eth0` 映射 `TRANSPORT_WIFI`）、官方 x86_64 Google Play（GApps 16）以及高性能 Intel Houdini 14.0.0（全 ABI `arm64-v8a` + `armeabi-v7a`，使用 WSABuilds LTS #8+ 未过期版本），并修复 Unity 游戏 / `SurfaceView` 渲染、Play 商店 120s 校验超时与 Windows 共享文件夹自动挂载。
+> 基于最新纯 **AOSP 16 安全补丁分支（`android-security-16.0.0_r11` / `BP2A.250805.056` / `2026-12-05`）** 的源码级移植与工程化补丁集、镜像打包流水线及技术文档，将 Android 16 完整运行于 **Windows Subsystem for Android（WSA 2407）**。
+>
+> 在 Windows 11 原生独立窗口中稳定运行 AOSP 16、原厂联网（`eth0` 映射 `TRANSPORT_WIFI`）、官方 x86_64 Google Play（GApps 16）、高性能 Intel Houdini 14.0.0（全 ABI `arm64-v8a` + `armeabi-v7a`，使用 WSABuilds LTS #8+ 未过期版本）与 **r46 事件驱动动态内存回收（3 GiB ZRAM + Hyper-V `page_reporting`）**，并修复 Unity 游戏 / `SurfaceView` 渲染、Play 商店 120s 校验超时与 Windows 共享文件夹自动挂载。
 
 ---
 
@@ -14,6 +16,7 @@
 
 | 模块 | 实现内容 | 解决的核心难题 |
 | :--- | :--- | :--- |
+| **r46：纯 AOSP 16 `2026-12-05` 安全补丁基线 + 事件驱动动态内存回收** | `android-security-16.0.0_r11` + [`wsa_dynmem.sh`](tools/dynmem/wsa_dynmem.sh) + [`init.windows_x86_64.rc.r46`](tools/dynmem/init.windows_x86_64.rc.r46) | ① 升级至纯 AOSP 16 最新安全补丁基线（`BP2A.250805.056` / `2026-12-05`），将 `SurfaceFlinger` 子图层 `METADATA_TASK_ID` 递归继承、单标题栏、`eth0` 联网与 Permissive SELinux 兼容全部内化至源码编译；② 新增事件驱动动态内存守护 [`wsa_dynmem.sh`](tools/dynmem/wsa_dynmem.sh)：启用 3 GiB `lzo-rle` ZRAM 与 Hyper-V `page_reporting`，开机一次性释放启动缓存后 **0 定时轮询**，仅通过 `logcat -b events` 在关闭应用窗口 5s 后按是否仍有活跃前台应用执行 `deep` 或 `cache_only` 回收（绝不对运行中游戏触发 `compact_memory`，支持 `setprop persist.sys.wsa.dynmem 0` 热关），实测关窗即可将宿主机 `vmmemWSA` 私有内存由 ~5.1 GB 回收至 ~3.6 GB；③ 保留全局高刷，同时为明日方舟（CN/JP）通过 AOSP 16 `GameManager` 可选锁 60 FPS 避免高刷叠加 GPU 压力。 |
 | **原生多窗口合成（HWC 2.4 + SF）** | [`patch_hwc_taskid.py`](tools/patches/patch_hwc_taskid.py) + [`patch_services_taskid.py`](tools/patches/patch_services_taskid.py) | 打通 AOSP 16 `SurfaceFlinger` → `hwcomposer.windows.so` 的 `org.chromium.arc.V1_0.TaskId`（`METADATA_TASK_ID = 3`）像素层透传，实现 Windows 11 主桌面原生独立自由窗口渲染与双向焦点同步。 |
 | **r45：Wi-Fi 传输伪装、安装包校验与共享目录修复** | `WsaEth0WifiOverlay` + `UserApp.r45.apk` + `init.windows_x86_64.rc` | ① 注入静态 RRO Overlay（`com.android.connectivity.resources:array/config_ethernet_interfaces = ["eth0;*;;1"]`），让 `eth0` 开机直接上报为 `TRANSPORT_WIFI`，彻底修复 Apple Music 等仅识别 Wi-Fi 的应用误判离线；② 修复 `UserApp` `PackageVerificationReceiver` 在遇到无 root-hash 安装包时的 `NullPointerException`（解决 Play 商店/侧载安装 120 秒校验超时，同时保留有 hash 包的宿主校验）；③ 在 `sys.boot_completed=1` 自动触发 `external_storage.emulated_0.mounted=true`，恢复 `/sdcard/Windows` 共享目录挂载。 |
 | **r44：子图层元数据递归继承（SurfaceView / Unity 独立窗口修复）** | [`patch_sf_metadata_inherit.py`](tools/patches/patch_sf_metadata_inherit.py) | AOSP 16 `LayerSnapshotBuilder::updateMetadata` 只在本图层 `requested.metadata` 中查找 GenericMetadata，父容器 `Task` 上的 `METADATA_TASK_ID` **不会递归继承**到子图层；`SurfaceView`（BLAST）层因此 `mTaskId` 恒为 `0`，被 `hwcomposer.windows.so` 的 `Layer::validate()` 丢弃，表现为 Unity 游戏与视频类 `SurfaceView` 在 Windows 11 独立窗口中黑屏 / 不显示。r44 在 `.text` 尾部 code cave 注入"先继承、再合并"的寄存器全保留 helper，并把 3 条快照路径的 GenericMetadata 查表基址从 `requested.metadata` 改指 `snapshot.layerMetadata`，使子图层完整获得父容器 TaskId。 |
@@ -58,6 +61,9 @@ WSA-AOSP16/
     │   ├── pack_gapps16.sh                  # 从官方 Android 16 SDK 镜像注入 x86_64 GApps 16
     │   ├── pack_houdini_shim.sh             # 注入 libhoudini_a16_shim.so（保留原厂 Intel Houdini 14.0.0）
     │   └── pack_ndk_translation.sh          # 可选：注入 Berberis / libndk_translation（纯 64 位）
+    ├── dynmem/
+    │   ├── wsa_dynmem.sh                    # r46：事件驱动动态内存守护（3 GiB ZRAM + 关窗精准回收）
+    │   └── init.windows_x86_64.rc.r46       # r46：init 服务声明与 /sdcard/Windows 自动挂载
     └── deploy/
         ├── deploy_wsa_images.ps1            # 安全部署 system.vhdx / vendor.vhdx（自动备份 + MD5 校验）
         ├── post_boot_fixes.ps1              # 首次开机后应用 fuse-bpf 修复与禁用 SecondaryDisplayLauncher
@@ -193,7 +199,8 @@ sudo bash tools/pack/pack_houdini_shim.sh \
 
 ## 实机验收摘要
 
-- **冷启动速度**：约 `18s – 26s` 到达 `sys.boot_completed=1`，零 `HeartbeatTimeout`、零 `FATAL EXCEPTION` / `Fatal signal`
+- **冷启动速度**：约 `18s – 26s` 到达 `sys.boot_completed=1`（r46 实测 `21.3s`），零 `HeartbeatTimeout`、零 `FATAL EXCEPTION` / `Fatal signal`
+- **r46 安全补丁与事件驱动动态内存**：安全补丁级别升级至 **`2026-12-05`**（`android-security-16.0.0_r11` / `BP2A.250805.056`）；3 GiB `zram0`（`lzo-rle`）与事件驱动回收在线，运行中 0 定时打扰，关窗 5s 后自动触发 `reclaim(deep)` 将宿主机 `vmmemWSA` 私有内存由 `5,119 MB` 回收至 `3,625 MB`（工作集 `3,039 MB`），可通过 `/data/local/tmp/wsa_dynmem.state` 查看状态或 `setprop persist.sys.wsa.dynmem 0` 随时停用
 - **WSA 集成完整度**：5/5 WSA Binder 服务在线、25/25 RCM 通道建链（含 `Composition`、`Shell`、`Notification`、`TSF` 中文输入法、`Clipboard`、`Audio` 等）
 - **窗口与输入体验**：Windows 11 主桌面原生独立自由窗口，单标题栏，支持 Windows 宿主中文输入法（TSF）与开始菜单一键直达原生桌面
 - **r45 网络传输、安装校验与共享目录**：`eth0` 通过静态 RRO 自动上报 `TRANSPORT_WIFI`，Apple Music 等 Wi-Fi 检测类应用联网正常；Play 商店与本地 APK 安装不再触发 `PackageVerificationReceiver` 120s 超时；`/sdcard/Windows` 共享文件夹随开机自动挂载
